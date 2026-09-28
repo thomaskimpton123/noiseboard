@@ -149,6 +149,17 @@
     opacity:0;pointer-events:none;transition:.2s;z-index:40;max-width:90vw}
   .toast.show{opacity:1;transform:translateX(-50%) translateY(0);pointer-events:auto}
   .toast button{background:none;border:0;color:#7fe0bd;font-weight:700;cursor:pointer;font-family:inherit;font-size:13.5px}
+  /* --- v10: spotlight, stale review, forgiving actions --- */
+  .spotlight{position:fixed;inset:0;background:rgba(31,42,38,.36);z-index:60;display:none;align-items:flex-start;justify-content:center;padding:12vh 16px}
+  .spotlight.show{display:flex}
+  .spot-box{width:min(620px,100%);background:var(--panel);border:1px solid var(--line);border-radius:16px;box-shadow:0 22px 65px rgba(0,0,0,.26);overflow:hidden}
+  .spot-input{width:100%;border:0;border-bottom:1px solid var(--line);outline:0;padding:17px 18px;font:inherit;font-size:16px;background:transparent;color:var(--ink)}
+  .spot-results{max-height:min(55vh,440px);overflow:auto;padding:8px}
+  .spot-label{font-size:11px;color:var(--muted);font-weight:800;letter-spacing:.8px;text-transform:uppercase;padding:10px 10px 5px}
+  .spot-item{width:100%;display:flex;align-items:center;gap:10px;border:0;background:transparent;color:var(--ink);font:inherit;text-align:left;padding:11px 10px;border-radius:9px;cursor:pointer}
+  .spot-item:hover,.spot-item.active{background:var(--accent-soft);color:var(--accent-ink)}
+  .spot-item small{margin-left:auto;color:var(--muted);white-space:nowrap}
+  .spot-help{border-top:1px solid var(--line);padding:9px 16px;color:var(--muted);font-size:11.5px}
   .task .pin{color:var(--star);flex-shrink:0;font-size:13px}
   .prog{height:4px;border-radius:3px;background:var(--line);overflow:hidden;flex-shrink:0;width:44px}
   .prog i{display:block;height:100%;background:var(--accent);border-radius:3px}
@@ -280,6 +291,7 @@
       <button class="menuBtn" id="menuBtn" title="Menu" onclick="toggleSidebar()">☰</button>
       <span class="stats" id="stats"></span>
       <input id="search" class="search" placeholder="🔎  Search tasks…" oninput="doSearch(this.value)" autocomplete="off" />
+      <button class="iconbtn" title="Spotlight (⌘K)" onclick="openSpotlight()">⌘</button>
       <select id="sortSel" class="sortsel" onchange="setSort(this.value)" title="Sort tasks">
         <option value="manual">Manual order</option>
         <option value="priority">By priority</option>
@@ -301,6 +313,10 @@
   <div class="overlay" id="overlay" onclick="closeDetail()"></div>
   <aside class="detail" id="detail"></aside>
   <div class="toast" id="toast"></div>
+  <div class="spotlight" id="spotlight" onclick="if(event.target===this)closeSpotlight()">
+    <div class="spot-box"><input id="spotInput" class="spot-input" placeholder="Search tasks or run a command…" autocomplete="off" oninput="renderSpotlight()" />
+      <div class="spot-results" id="spotResults"></div><div class="spot-help">↑↓ to move · Enter to open · Esc to close · ⌘K anytime</div></div>
+  </div>
   <input type="file" id="importFile" accept="application/json" style="display:none" onchange="importJSON(this)" />
 
 <script>
@@ -316,7 +332,7 @@ const SMART=[
 const TAGS={Work:'#3f6ad8',Home:'#2f9e77',Errand:'#e0894d',Health:'#d05aa8',Fun:'#8a6bd8'};
 const PRI={high:{c:'#e05a4d',l:'P1'},med:{c:'#e0894d',l:'P2'},low:{c:'#3f6ad8',l:'P3'}};
 const PSEUDO_VIEWS=['loancalc','eisenhower','planday','timeline'];   // views that render over all tasks, not a single list
-let db, view='important', openId=null, searchTerm='', _drag=null;
+let db, view='important', openId=null, searchTerm='', _drag=null, staleOnly=false, spotIdx=0, spotItems=[];
 let kEls=[], kIdx=-1;   // keyboard-nav: focused task row within the currently rendered list
 let sortMode=(function(){try{return localStorage.getItem('noiseboard.sort')||'manual'}catch(e){return 'manual'}})();
 
@@ -361,6 +377,7 @@ function save(){localStorage.setItem(LS,JSON.stringify(db))}
 /* ---------------- filters ---------------- */
 function tasksFor(v){
   const t=db.tasks;
+  if(v==='stale')return t.filter(isStale);
   if(v==='important')return t.filter(x=>x.important);
   if(v==='planned')return t.filter(x=>x.due);
   if(v==='all')return t.slice();
@@ -381,6 +398,7 @@ function renderNav(){
     <div class="nav-item ${view==='eisenhower'?'active':''}" onclick="setView('eisenhower')"><span class="ico">🧭</span>Eisenhower Matrix</div>
     <div class="nav-item ${view==='planday'?'active':''}" onclick="setView('planday')"><span class="ico">📅</span>Plan My Day</div>
     <div class="nav-item ${view==='timeline'?'active':''}" onclick="setView('timeline')"><span class="ico">🕐</span>Today Timeline</div>`;
+  h+=`<div class="nav-item ${view==='stale'?'active':''}" onclick="setView('stale')"><span class="ico">🧹</span>Stale tasks<span class="count">${db.tasks.filter(isStale).length||''}</span></div>`;
   db.groups=db.groups||[];
   const groupIds=new Set(db.groups.map(g=>g.id));
   const ungrouped=db.lists.filter(l=>!l.groupId||!groupIds.has(l.groupId));
@@ -437,6 +455,12 @@ function planBucket(due){
   const dt=new Date(due+'T00:00:00'), t=new Date(todayISO()+'T00:00:00');
   const diff=Math.round((dt-t)/86400000);
   return diff<0?'Overdue':diff===0?'Today':diff===1?'Tomorrow':diff<=7?'This week':'Later';
+}
+function isStale(x){
+  if(x.done)return false;
+  const age=Math.floor((Date.now()-(x.created||Date.now()))/86400000);
+  const overdue=x.due&&x.due<todayISO();
+  return overdue||(!x.due&&age>=14);
 }
 function taskRow(x,opts){
   opts=opts||{};
@@ -512,6 +536,7 @@ function nextDue(due,rep){
 }
 function toggleDone(id,ev){
   const t=db.tasks.find(x=>x.id===id); if(!t)return;
+  const before=JSON.stringify(t), doneBefore=JSON.stringify(db.done||{}), wasDone=t.done;
   if(!t.done){                       // completing
     logDone();
     if(ev&&typeof ev.clientX==='number')celebrate(ev.clientX,ev.clientY);
@@ -520,6 +545,7 @@ function toggleDone(id,ev){
     else { t.done=true; }
   } else { t.done=false; }
   save();renderAll();if(openId===id)renderDetail();
+  offerUndo(wasDone?'Task reopened':'Task completed',()=>{Object.assign(t,JSON.parse(before));db.done=JSON.parse(doneBefore);save();renderAll();if(openId===id)renderDetail();});
 }
 function doSearch(v){searchTerm=(v||'').trim().toLowerCase();renderTasks()}
 function setSort(v){sortMode=v;try{localStorage.setItem('noiseboard.sort',v)}catch(e){}renderTasks()}
@@ -530,13 +556,15 @@ function dragEnd(e){e.currentTarget.classList.remove('dragging');document.queryS
 function dragOver(e,el){e.preventDefault();el.classList.add('drag-over')}
 function dragDrop(e,targetId,el){e.preventDefault();el.classList.remove('drag-over');if(!_drag||_drag===targetId)return;
   const r=el.getBoundingClientRect();const before=(e.clientY-r.top)<r.height/2;moveTask(_drag,targetId,before)}
-function moveTask(dragId,targetId,before){const a=db.tasks;const f=a.findIndex(t=>t.id===dragId);if(f<0)return;const[it]=a.splice(f,1);
-  let to=a.findIndex(t=>t.id===targetId);if(to<0)to=a.length-1;if(!before)to++;a.splice(to,0,it);save();renderTasks()}
+function moveTask(dragId,targetId,before){const oldOrder=db.tasks.map(x=>x.id);const a=db.tasks;const f=a.findIndex(t=>t.id===dragId);if(f<0)return;const[it]=a.splice(f,1);
+  let to=a.findIndex(t=>t.id===targetId);if(to<0)to=a.length-1;if(!before)to++;a.splice(to,0,it);save();renderTasks();offerUndo('Task reordered',()=>restoreOrder(oldOrder))}
+function restoreOrder(ids){const byId=new Map(db.tasks.map(x=>[x.id,x]));db.tasks=ids.map(id=>byId.get(id)).filter(Boolean);save();renderAll();}
 function navOver(e,el){e.preventDefault();el.classList.add('drop')}
-function dropToList(e,listId,el){e.preventDefault();el.classList.remove('drop');const t=db.tasks.find(x=>x.id===_drag);if(t){t.listId=listId;save();renderAll()}}
+function dropToList(e,listId,el){e.preventDefault();el.classList.remove('drop');const t=db.tasks.find(x=>x.id===_drag);if(t){const old=t.listId;t.listId=listId;save();renderAll();offerUndo('Task moved',()=>{t.listId=old;save();renderAll();})}}
 function dropToSmart(e,which,el){e.preventDefault();el.classList.remove('drop');const t=db.tasks.find(x=>x.id===_drag);if(!t)return;
+  const before=JSON.stringify(t);
   if(which==='important')t.important=true;else if(which==='planned'&&!t.due)t.due=todayISO();
-  save();renderAll()}
+  save();renderAll();offerUndo('Task updated',()=>{Object.assign(t,JSON.parse(before));save();renderAll();})}
 
 /* completion celebration */
 function celebrate(x,y){const cs=['#2f9e77','#f4b740','#3f6ad8','#e0894d','#d05aa8'];
@@ -567,8 +595,9 @@ function playCompleteCue(){
 
 /* quick due-date chips */
 function quickDue(n){const x=db.tasks.find(t=>t.id===openId);if(!x)return;
+  const before=JSON.stringify(x);
   if(n===null){x.due=''}else{const d=new Date();d.setDate(d.getDate()+n);x.due=d.toISOString().slice(0,10)}
-  save();renderAll();renderDetail()}
+  save();renderAll();renderDetail();offerUndo('Due date changed',()=>{Object.assign(x,JSON.parse(before));save();renderAll();renderDetail()})}
 function quickEst(n){const x=db.tasks.find(t=>t.id===openId);if(!x)return;x.estimate=n===null?'':n;save();renderAll();renderDetail()}
 function toggleStar(id){const t=db.tasks.find(x=>x.id===id);t.important=!t.important;save();renderAll();if(openId===id)renderDetail()}
 // natural-language quick-add: "Pay bill tomorrow 3pm !! #Home every week"
@@ -661,9 +690,11 @@ function duplicateTask(id){
     subs:(t.subs||[]).map(s=>({t:s.t,d:false}))};
   db.tasks.splice(idx+1,0,copy);save();renderAll();showToast('Task duplicated');
 }
-function rescheduleOverdue(){const t=todayISO();let n=0;db.tasks.forEach(x=>{if(!x.done&&x.due&&x.due<t){x.due=t;n++;}});if(n){save();renderAll();showToast(n+' overdue task'+(n>1?'s':'')+' moved to today');}}
+function rescheduleOverdue(){const t=todayISO(), before=db.tasks.map(x=>({id:x.id,due:x.due}));let n=0;db.tasks.forEach(x=>{if(!x.done&&x.due&&x.due<t){x.due=t;n++;}});if(n){save();renderAll();offerUndo(n+' overdue task'+(n>1?'s':'')+' moved to today',()=>{const m=new Map(before.map(x=>[x.id,x.due]));db.tasks.forEach(x=>x.due=m.get(x.id)||'');save();renderAll();});}}
 /* toast */
 let _toastT=null;
+function offerUndo(msg,restore){_undo={restore};showToast(msg,'Undo',undoAction);}
+function undoAction(){if(!_undo||!_undo.restore)return;const fn=_undo.restore;_undo=null;fn();hideToast();}
 function showToast(msg,action,fn){
   const t=document.getElementById('toast'); if(!t)return;
   t.innerHTML=`<span>${esc(msg)}</span>`+(action?`<button id="toastAct">${esc(action)}</button>`:'');
@@ -671,6 +702,35 @@ function showToast(msg,action,fn){
   t.classList.add('show'); clearTimeout(_toastT); _toastT=setTimeout(hideToast,5000);
 }
 function hideToast(){const t=document.getElementById('toast');if(t)t.classList.remove('show');}
+
+/* ---------------- stale-task nudge ---------------- */
+function reviewStale(){setView('stale');}
+function nudgeStale(){
+  const stale=db.tasks.filter(isStale).length, key='noiseboard.stale-nudge';
+  if(!stale||localStorage.getItem(key)===todayISO())return;
+  localStorage.setItem(key,todayISO());
+  showToast(stale+' task'+(stale===1?' needs':'s need')+' a decision','Review',reviewStale);
+}
+
+/* ---------------- spotlight ---------------- */
+function openSpotlight(){const el=document.getElementById('spotlight'),input=document.getElementById('spotInput');if(!el||!input)return;el.classList.add('show');input.value='';spotIdx=0;renderSpotlight();setTimeout(()=>input.focus(),0);}
+function closeSpotlight(){document.getElementById('spotlight').classList.remove('show');}
+function spotCommand(label,detail,run){return{label,detail,run};}
+function renderSpotlight(){
+  const q=(document.getElementById('spotInput').value||'').trim().toLowerCase();
+  const commands=[
+    spotCommand('Add a task','Focus the quick add bar',()=>{closeSpotlight();document.getElementById('addInput').focus();}),
+    spotCommand('Review stale tasks',db.tasks.filter(isStale).length+' needing attention',()=>{closeSpotlight();setView('stale');}),
+    spotCommand('Plan tasks','Open planned tasks',()=>{closeSpotlight();setView('planned');}),
+    spotCommand('Open Eisenhower Matrix','Sort work by urgency and importance',()=>{closeSpotlight();setView('eisenhower');}),
+    spotCommand('Toggle dark mode','Switch appearance',()=>{closeSpotlight();toggleTheme();})
+  ].filter(x=>!q||x.label.toLowerCase().includes(q)||x.detail.toLowerCase().includes(q));
+  const tasks=db.tasks.filter(x=>!q||x.title.toLowerCase().includes(q)).slice(0,8).map(x=>spotCommand(x.title,(db.lists.find(l=>l.id===x.listId)||{}).name||'Task',()=>{closeSpotlight();setView(x.listId);setTimeout(()=>openDetail(x.id),0);}));
+  spotItems=[...commands,...tasks];if(spotIdx>=spotItems.length)spotIdx=Math.max(0,spotItems.length-1);
+  const html=(commands.length?'<div class="spot-label">Commands</div>'+commands.map((x,i)=>spotRow(x,i)).join(''):'')+(tasks.length?'<div class="spot-label">Tasks</div>'+tasks.map((x,i)=>spotRow(x,i+commands.length)).join(''):'')||'<div class="spot-label">No matches</div>';
+  document.getElementById('spotResults').innerHTML=html;
+}
+function spotRow(x,i){return`<button class="spot-item ${i===spotIdx?'active':''}" onclick="spotItems[${i}].run()"><span>${esc(x.label)}</span><small>${esc(x.detail)}</small></button>`;}
 /* backup */
 function exportJSON(){
   const blob=new Blob([JSON.stringify(db,null,2)],{type:'application/json'});
@@ -797,7 +857,7 @@ function renderDetail(){
   const ta=document.querySelector('.d-title');if(ta){ta.style.height='auto';ta.style.height=ta.scrollHeight+'px'}
 }
 function editTitle(v){const x=db.tasks.find(t=>t.id===openId);x.title=v.trim()||x.title;save();renderTasks();renderNav()}
-function editField(f,v){const x=db.tasks.find(t=>t.id===openId);x[f]=v;save();renderAll();renderDetail()}
+function editField(f,v){const x=db.tasks.find(t=>t.id===openId);if(!x)return;const before=x[f];x[f]=v;save();renderAll();renderDetail();if(f==='due'||f==='listId')offerUndo(f==='due'?'Due date changed':'Task moved',()=>{x[f]=before;save();renderAll();renderDetail();});}
 function addSub(el){const v=el.value.trim();if(!v)return;const x=db.tasks.find(t=>t.id===openId);(x.subs=x.subs||[]).push({t:v,d:false});el.value='';save();renderDetail();renderTasks()}
 function toggleSub(i){const x=db.tasks.find(t=>t.id===openId);x.subs[i].d=!x.subs[i].d;
   if(x.subs.length&&x.subs.every(s=>s.d)&&!x.done){x.done=true;logDone();}   // auto-complete parent when all steps done
@@ -869,6 +929,15 @@ function kMove(dir){
 function kCurrentId(){return(kIdx>=0&&kEls[kIdx])?kEls[kIdx].dataset.id:null;}
 document.addEventListener('keydown',e=>{
   const typing=document.activeElement&&['INPUT','TEXTAREA','SELECT'].includes(document.activeElement.tagName);
+  const spot=document.getElementById('spotlight');
+  if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();if(spot.classList.contains('show'))closeSpotlight();else openSpotlight();return;}
+  if(spot.classList.contains('show')){
+    if(e.key==='Escape'){e.preventDefault();closeSpotlight();return;}
+    if(e.key==='ArrowDown'){e.preventDefault();spotIdx=Math.min(spotIdx+1,Math.max(0,spotItems.length-1));renderSpotlight();return;}
+    if(e.key==='ArrowUp'){e.preventDefault();spotIdx=Math.max(spotIdx-1,0);renderSpotlight();return;}
+    if(e.key==='Enter'&&spotItems[spotIdx]){e.preventDefault();spotItems[spotIdx].run();return;}
+    return;
+  }
   if(e.key==='Escape'){if(openId)closeDetail();if(typing)document.activeElement.blur();return;}
   if(e.ctrlKey||e.metaKey||e.altKey)return;
   if(e.key==='/'&&!typing){e.preventDefault();const s=document.getElementById('search');if(s)s.focus();return;}
@@ -1234,6 +1303,7 @@ const sortSel=document.getElementById('sortSel');if(sortSel)sortSel.value=sortMo
 setView('important');
 initVoice();
 resumeTimerFromStorage();
+setTimeout(nudgeStale,700);
 
 /* auto-update: reload when a new build ships (beats iOS home-screen caching) */
 let BUILD=null;
