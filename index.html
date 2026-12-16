@@ -1320,14 +1320,21 @@ initVoice();
 resumeTimerFromStorage();
 setTimeout(nudgeStale,700);
 
-/* auto-update: reload when a new build ships (beats iOS home-screen caching) */
-let BUILD=null;
+/* auto-update: reload when a new build ships (beats iOS home-screen caching).
+   Compares the served version.txt against the build id EMBEDDED in this file, so a
+   stale cached page still self-heals — the old runtime-baseline approach adopted the
+   new version as its baseline and never fired. */
+const BUILD_ID='2026-12-16.2';
+let _reloading=false;
 async function checkBuild(){
+  if(_reloading)return;
   try{
     const v=(await (await fetch('version.txt?_='+Date.now(),{cache:'no-store'})).text()).trim();
-    if(!v)return;
-    if(BUILD===null){BUILD=v;return;}
-    if(v!==BUILD){ location.replace(location.pathname+'?v='+encodeURIComponent(v)); }
+    if(!v||v===BUILD_ID)return;
+    try{if(sessionStorage.getItem('nb_build_reloaded')===v)return;}catch(e){}   // loop guard: one retry per version
+    try{sessionStorage.setItem('nb_build_reloaded',v);}catch(e){}
+    _reloading=true;
+    location.replace(location.pathname+'?v='+encodeURIComponent(v));
   }catch(e){}
 }
 checkBuild();
